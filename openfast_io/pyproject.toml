@@ -56,6 +56,9 @@ dependencies = [
     "deepdiff>8.0",
     ]
     
+[project.scripts]
+openfast-generate-dlc-wind = "openfast_io.dlc_wind:main"
+
 [project.urls]
 homepage = "https://github.com/OpenFAST/openfast"
 documentation = "https://openfast.readthedocs.io/en/main/"

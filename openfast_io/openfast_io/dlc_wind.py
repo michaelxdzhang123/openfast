@@ -1,0 +1,205 @@
+"""Generate deterministic uniform wind files for IEC DLC 1.4 and DLC 1.5.
+
+The generated files use the OpenFAST/InflowWind uniform wind format with
+columns:
+
+``time, horizontal wind speed, wind direction, vertical wind speed,
+horizontal shear, power-law vertical shear, linear vertical shear, gust speed,
+upflow angle``.
+
+DLC 1.4 is represented as an extreme coherent gust with direction change (ECD).
+DLC 1.5 is represented as an extreme wind shear (EWS).  Project-specific IEC
+formula details vary by standard edition and turbine class, so this module makes
+the event amplitudes explicit command-line inputs while supplying practical
+smooth half-cosine time histories.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable
+
+
+@dataclass(frozen=True)
+class WindPoint:
+    """One row in an OpenFAST/InflowWind uniform wind file."""
+
+    time: float
+    wind_speed: float
+    wind_dir: float
+    vertical_speed: float = 0.0
+    horizontal_shear: float = 0.0
+    power_law_shear: float = 0.0
+    linear_vertical_shear: float = 0.0
+    gust_speed: float = 0.0
+    upflow_angle: float = 0.0
+
+
+@dataclass(frozen=True)
+class DLCWindConfig:
+    """Common inputs for deterministic DLC wind-file generation."""
+
+    wind_speed: float
+    duration: float = 80.0
+    dt: float = 0.05
+    event_start: float = 10.0
+    event_duration: float = 10.0
+    wind_direction: float = 0.0
+    vertical_shear_exponent: float = 0.0
+
+    def validate(self) -> None:
+        if self.wind_speed < 0.0:
+            raise ValueError("wind_speed must be non-negative")
+        if self.duration <= 0.0:
+            raise ValueError("duration must be positive")
+        if self.dt <= 0.0:
+            raise ValueError("dt must be positive")
+        if self.event_duration <= 0.0:
+            raise ValueError("event_duration must be positive")
+        if self.event_start < 0.0:
+            raise ValueError("event_start must be non-negative")
+        if self.event_start + self.event_duration > self.duration:
+            raise ValueError("event_start + event_duration must not exceed duration")
+
+
+def _half_cosine_fraction(time: float, start: float, duration: float) -> float:
+    """Return a smooth 0-1-0 event envelope."""
+
+    elapsed = time - start
+    if elapsed < 0.0 or elapsed > duration:
+        return 0.0
+    return 0.5 * (1.0 - math.cos(2.0 * math.pi * elapsed / duration))
+
+
+def _time_values(duration: float, dt: float) -> Iterable[float]:
+    steps = int(round(duration / dt))
+    for index in range(steps + 1):
+        yield min(index * dt, duration)
+
+
+def generate_dlc14(
+    config: DLCWindConfig,
+    gust_amplitude: float,
+    direction_change: float,
+) -> list[WindPoint]:
+    """Generate DLC 1.4 ECD uniform-wind rows.
+
+    ``gust_amplitude`` is the coherent gust speed added in the gust-speed
+    column. ``direction_change`` is the peak direction change in degrees.
+    """
+
+    config.validate()
+    points: list[WindPoint] = []
+    for time in _time_values(config.duration, config.dt):
+        event = _half_cosine_fraction(time, config.event_start, config.event_duration)
+        points.append(
+            WindPoint(
+                time=time,
+                wind_speed=config.wind_speed,
+                wind_dir=config.wind_direction + direction_change * event,
+                power_law_shear=config.vertical_shear_exponent,
+                gust_speed=gust_amplitude * event,
+            )
+        )
+    return points
+
+
+def generate_dlc15(
+    config: DLCWindConfig,
+    vertical_shear_amplitude: float,
+    horizontal_shear_amplitude: float = 0.0,
+) -> list[WindPoint]:
+    """Generate DLC 1.5 EWS uniform-wind rows.
+
+    ``vertical_shear_amplitude`` maps to the InflowWind linear vertical shear
+    column and ``horizontal_shear_amplitude`` maps to horizontal linear shear.
+    Both amplitudes are dimensionless InflowWind shear coefficients.
+    """
+
+    config.validate()
+    points: list[WindPoint] = []
+    for time in _time_values(config.duration, config.dt):
+        event = _half_cosine_fraction(time, config.event_start, config.event_duration)
+        points.append(
+            WindPoint(
+                time=time,
+                wind_speed=config.wind_speed,
+                wind_dir=config.wind_direction,
+                horizontal_shear=horizontal_shear_amplitude * event,
+                power_law_shear=config.vertical_shear_exponent,
+                linear_vertical_shear=vertical_shear_amplitude * event,
+            )
+        )
+    return points
+
+
+def write_uniform_wind_file(points: Iterable[WindPoint], output: str | Path) -> None:
+    """Write points to an InflowWind uniform wind file."""
+
+    path = Path(output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as wind_file:
+        wind_file.write("! OpenFAST uniform wind file generated by openfast_io.dlc_wind\n")
+        wind_file.write("! Time WindSpeed WindDir VertSpeed HorizShear PwrLawVertShr LinVertShear GustSpeed Upflow\n")
+        writer = csv.writer(wind_file, delimiter=" ", lineterminator="\n")
+        for point in points:
+            writer.writerow(
+                f"{value:.6f}"
+                for value in (
+                    point.time,
+                    point.wind_speed,
+                    point.wind_dir,
+                    point.vertical_speed,
+                    point.horizontal_shear,
+                    point.power_law_shear,
+                    point.linear_vertical_shear,
+                    point.gust_speed,
+                    point.upflow_angle,
+                )
+            )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dlc", choices=("1.4", "1.5"), help="IEC DLC to generate")
+    parser.add_argument("output", type=Path, help="Output uniform wind file")
+    parser.add_argument("--wind-speed", type=float, required=True, help="Mean hub-height wind speed [m/s]")
+    parser.add_argument("--duration", type=float, default=80.0, help="File duration [s]")
+    parser.add_argument("--dt", type=float, default=0.05, help="Time step [s]")
+    parser.add_argument("--event-start", type=float, default=10.0, help="Event start time [s]")
+    parser.add_argument("--event-duration", type=float, default=10.0, help="Event duration [s]")
+    parser.add_argument("--wind-direction", type=float, default=0.0, help="Initial wind direction [deg]")
+    parser.add_argument("--vertical-shear-exponent", type=float, default=0.0, help="Power-law vertical shear exponent")
+    parser.add_argument("--gust-amplitude", type=float, default=0.0, help="DLC 1.4 coherent gust amplitude [m/s]")
+    parser.add_argument("--direction-change", type=float, default=0.0, help="DLC 1.4 peak direction change [deg]")
+    parser.add_argument("--vertical-shear-amplitude", type=float, default=0.0, help="DLC 1.5 linear vertical shear amplitude")
+    parser.add_argument("--horizontal-shear-amplitude", type=float, default=0.0, help="DLC 1.5 horizontal shear amplitude")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    config = DLCWindConfig(
+        wind_speed=args.wind_speed,
+        duration=args.duration,
+        dt=args.dt,
+        event_start=args.event_start,
+        event_duration=args.event_duration,
+        wind_direction=args.wind_direction,
+        vertical_shear_exponent=args.vertical_shear_exponent,
+    )
+    generator: Callable[[], list[WindPoint]]
+    if args.dlc == "1.4":
+        generator = lambda: generate_dlc14(config, args.gust_amplitude, args.direction_change)
+    else:
+        generator = lambda: generate_dlc15(config, args.vertical_shear_amplitude, args.horizontal_shear_amplitude)
+    write_uniform_wind_file(generator(), args.output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

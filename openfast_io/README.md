@@ -49,3 +49,20 @@ To contribute to the development of `openfast_io`, install additioal depemndanci
 ```shell
 pip install -e ".[all]"
 ```
+
+## DLC 1.4 / DLC 1.5 deterministic wind files
+
+`openfast_io` includes a small command-line generator for OpenFAST/InflowWind uniform wind files used for deterministic IEC-style events:
+
+```shell
+openfast-generate-dlc-wind 1.4 dlc14.wnd --wind-speed 12 --gust-amplitude 3 --direction-change 20
+openfast-generate-dlc-wind 1.5 dlc15.wnd --wind-speed 12 --vertical-shear-amplitude 0.2
+```
+
+The same tool can be run from the source tree without installation:
+
+```shell
+PYTHONPATH=openfast_io python -m openfast_io.dlc_wind 1.4 dlc14.wnd --wind-speed 12 --gust-amplitude 3 --direction-change 20
+```
+
+The generator writes the nine-column InflowWind uniform wind format: time, wind speed, wind direction, vertical speed, horizontal shear, power-law vertical shear, linear vertical shear, gust speed, and upflow angle.  The DLC 1.4 and DLC 1.5 amplitudes are explicit inputs so project-specific IEC formulas can be applied before calling the script.
